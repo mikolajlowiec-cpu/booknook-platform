@@ -162,6 +162,29 @@ Resources:
               Bool:
                 aws:SecureTransport: false
 
+  ReceiptFailuresQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  ReceiptFailuresQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref ReceiptFailuresQueue
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: sqs:*
+            Resource: !GetAtt ReceiptFailuresQueue.Arn
+            Condition:
+              Bool:
+                aws:SecureTransport: false
+
   BookNookFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -237,6 +260,8 @@ Resources:
               Action:
                 - s3:PutObject
               Resource: !Sub "${InvoicesBucket.Arn}/invoices/*"
+        - SQSSendMessagePolicy:
+            QueueName: !GetAtt ReceiptFailuresQueue.QueueName
       Events:
         NewOrders:
           Type: DynamoDB
@@ -244,6 +269,12 @@ Resources:
             Stream: !GetAtt OrdersTable.StreamArn
             StartingPosition: LATEST
             BatchSize: 10
+            MaximumRetryAttempts: 3
+            BisectBatchOnFunctionError: true
+            DestinationConfig:
+              OnFailure:
+                Type: SQS
+                Destination: !GetAtt ReceiptFailuresQueue.Arn
 
 Outputs:
   ApiUrl:
@@ -258,3 +289,6 @@ Outputs:
   InvoicesBucketName:
     Description: Private S3 bucket for generated order receipt objects.
     Value: !Ref InvoicesBucket
+  ReceiptFailuresQueueUrl:
+    Description: SQS dead-letter queue for order receipt stream batches that exhaust retries.
+    Value: !Ref ReceiptFailuresQueue

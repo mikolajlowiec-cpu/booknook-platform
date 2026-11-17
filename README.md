@@ -6,7 +6,7 @@ BookNook is a cozy book marketplace prototype: readers can browse books, list a 
 
 - Responsive browser storefront with search, category filters, sample listings, account screens, and sell/buy flows.
 - Local demo mode that works without AWS; it keeps demo listings and orders in browser local storage.
-- AWS serverless API built with AWS SAM: API Gateway HTTP API, Cognito User Pool, Lambda, two DynamoDB tables, and a private S3 bucket provisioned for invoices.
+- AWS serverless API built with AWS SAM: API Gateway HTTP API, Cognito User Pool, Lambda, two DynamoDB tables, a private S3 bucket provisioned for invoices, and an SQS dead-letter queue for failed receipt processing.
 - Member-scoped seller listings and orders, validated listing input, and atomic checkout to stop duplicate sales.
 - [Architecture and threat-modeling notes](docs/architecture.md).
 
@@ -31,7 +31,7 @@ sam build
 sam deploy --guided
 ```
 
-The deployment outputs `ApiUrl`, `UserPoolId`, `UserPoolClientId`, and `InvoicesBucketName`. Set the API and Cognito values in `web/config.js`:
+The deployment outputs `ApiUrl`, `UserPoolId`, `UserPoolClientId`, `InvoicesBucketName`, and `ReceiptFailuresQueueUrl`. Set the API and Cognito values in `web/config.js`:
 
 ```js
 window.BOOKNOOK_CONFIG = {

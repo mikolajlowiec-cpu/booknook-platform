@@ -4,7 +4,7 @@
 
 BookNook is a prototype marketplace for browsing used-book listings, creating listings, and placing demo orders. It has a static browser storefront, an optional AWS-backed API, and a browser-only demo mode.
 
-The deployed application does not take payments, arrange shipping, issue tax/payment invoices, or integrate with Stripe. In AWS mode, order inserts emit DynamoDB Stream records; a dedicated Lambda writes a minimal JSON order receipt to the private S3 bucket. Receipts omit buyer/seller IDs and have no user-facing retrieval route. Stripe is a proposed test-mode scenario described in [the architecture notes](../architecture.md), not a runtime dependency.
+The deployed application does not take payments, arrange shipping, issue tax/payment invoices, or integrate with Stripe. In AWS mode, order inserts emit DynamoDB Stream records; a dedicated Lambda writes a minimal JSON order receipt to the private S3 bucket. Receipts omit buyer/seller IDs and have no user-facing retrieval route. Stream batches that still fail after retries are recorded in an SQS dead-letter queue. Stripe is a proposed test-mode scenario described in [the architecture notes](../architecture.md), not a runtime dependency.
 
 The system is intended for demonstration and threat-modeling exercises, not for handling real payment or sensitive personal information.
 
@@ -31,6 +31,7 @@ When configured with API and Cognito values, the browser calls the AWS API. The 
 - DynamoDB tables for listings and orders.
 - A DynamoDB Stream on the Orders table with `NEW_IMAGE` records.
 - A private S3 bucket for generated order receipt objects.
+- An encrypted SQS dead-letter queue that records receipt stream batches that exhaust retries.
 
 The browser signs up and signs in directly against Cognito. It stores the Cognito ID token and member claims in `sessionStorage`, and sends the ID token as a bearer token on API calls. The browser decodes token claims for display/state; API Gateway validates the JWT against the configured issuer and audience. The Lambda also reads the authenticated `sub` claim from the API Gateway authorizer context and rejects requests where it is missing.
 
@@ -49,6 +50,7 @@ The SAM template allows CORS origins `http://localhost:5500` and `http://127.0.0
 | Orders DynamoDB table | Stores order ID, buyer and seller IDs, book ID, title, price, status, and creation time. `template.yaml`, `src/app.py`. |
 | Orders DynamoDB Stream | Emits new order records with `NEW_IMAGE` for asynchronous processing. `template.yaml`. |
 | OrderReceiptFunction | Processes order INSERT stream records and writes a minimal JSON order receipt to `invoices/{orderId}.json`. Retries overwrite the current deterministic key; S3 versioning may retain additional object versions. `src/order_receipt_worker.py`, `template.yaml`. |
+| ReceiptFailuresQueue (SQS) | On-failure destination for the receipt function's stream event source. After 3 retries (with batch bisection), Lambda sends a failure record describing the shard and sequence-number range, not the order image. SQS-managed server-side encryption, TLS-only queue policy, 14-day retention. No consumer, alarm, or redrive is configured. `template.yaml`. |
 | Receipts S3 bucket | Private bucket with public access blocked, AES-256 server-side encryption, versioning, and a bucket policy denying insecure transport. Receipt Lambda has `PutObject` only on `invoices/*`; no download path is implemented. `template.yaml`. |
 | Stripe | No runtime component. A future test-mode flow is shown as proposed in `docs/architecture.md` only. |
 
@@ -64,7 +66,7 @@ All five routes are connected to the same Lambda and inherit the HTTP API's defa
 | `POST /books/{bookId}/checkout` | Loads a listed book and transactionally marks it sold and creates an order. Rejects unavailable listings and self-purchase. |
 | `GET /me/orders` | Queries orders using the authenticated member's buyer ID. |
 
-The API implementation and route behavior are in `src/app.py`; route, authorizer, and table definitions are in `template.yaml`. The API function role has CRUD access to the two DynamoDB tables and transaction-write access to those tables. The separate receipt function can read the Orders table stream and has S3 `PutObject` access scoped to the `invoices/*` prefix. It cannot read or delete S3 objects through the permissions defined here.
+The API implementation and route behavior are in `src/app.py`; route, authorizer, and table definitions are in `template.yaml`. The API function role has CRUD access to the two DynamoDB tables and transaction-write access to those tables. The separate receipt function can read the Orders table stream and has S3 `PutObject` access scoped to the `invoices/*` prefix. It cannot read or delete S3 objects through the permissions defined here. It can also send messages to the receipt failures SQS queue, which is the event source mapping's on-failure destination.
 
 ## Main data flows
 
@@ -73,7 +75,7 @@ The API implementation and route behavior are in `src/app.py`; route, authorizer
 3. **Create listing:** browser sends listing fields and ID token → API Gateway → Lambda validates fields and sets seller ID from verified claims → listings table.
 4. **Checkout:** browser requests checkout with ID token → Lambda reads listing → DynamoDB transaction changes listing status and inserts an order → response returns order metadata to browser.
 5. **Account views:** browser requests own listings or orders with ID token → Lambda scopes the DynamoDB query to the member ID from verified claims → browser.
-6. **Order receipt generation:** a successful order transaction inserts an order; DynamoDB Streams delivers its new image to a separate Lambda, which writes a minimal JSON receipt to S3. This is asynchronous and at-least-once. Retries overwrite the current object but may add S3 object versions; there is no receipt retrieval endpoint.
+6. **Order receipt generation:** a successful order transaction inserts an order; DynamoDB Streams delivers its new image to a separate Lambda, which writes a minimal JSON receipt to S3. This is asynchronous and at-least-once. Retries overwrite the current object but may add S3 object versions; there is no receipt retrieval endpoint. If a batch still fails after 3 retries, Lambda sends a failure record to the SQS dead-letter queue and the stream moves on.
 7. **Payment (future exercise):** a test-mode Stripe flow is proposed in `docs/architecture.md`; there is no Stripe API, webhook endpoint, credential, or payment status in the current implementation.
 
 ## Data to consider
@@ -86,6 +88,7 @@ The API implementation and route behavior are in `src/app.py`; route, authorizer
 | Member identifiers | Cognito subject in AWS mode; simulated string in demo mode; used as seller/buyer keys. | Authorization and cross-member data isolation. |
 | Order data | Orders table in AWS mode; local storage in demo mode. Current order status is `PLACED`. | Transaction integrity, privacy, duplicate/incorrect order concerns. |
 | Order receipt objects | Minimal JSON receipt in S3 in AWS mode; includes order and book identifiers/title, price, status, and timestamp, but omits buyer/seller IDs. | Confidentiality, object-key integrity, retention/versioning, retries, and lack of a current retrieval path. |
+| Receipt failure records | SQS dead-letter queue in AWS mode; Lambda-generated metadata identifying the failed stream batch (shard, sequence numbers, error), retained for 14 days. | Silent loss of receipts, investigation before stream data expires, and who can read or purge the queue. |
 | Payment data | Not collected or processed by BookNook. | Stripe/card-data threats apply only if the proposed payment extension is implemented. |
 
 ## Trust boundaries
@@ -97,8 +100,9 @@ The API implementation and route behavior are in `src/app.py`; route, authorizer
 5. **Lambda ↔ DynamoDB:** backend reads/writes marketplace records under its IAM role; checkout uses a DynamoDB transaction.
 6. **Orders table ↔ DynamoDB Streams ↔ receipt Lambda:** stream records contain the full new order image, including buyer and seller IDs, crossing into a separate Lambda execution context.
 7. **Receipt Lambda ↔ S3:** worker writes minimized receipt content to a private object prefix using a deterministic order-based key.
-8. **BookNook ↔ Stripe:** not present in the implementation. The architecture document's dashed boundary is a proposed test-only flow and must not be interpreted as deployed.
-9. **Operator/deployment ↔ AWS account:** SAM deployment and AWS credentials are required to provision resources. This repository does not define a CI/CD workflow or operator access process.
+8. **Receipt event source ↔ SQS dead-letter queue:** failure records for exhausted stream batches leave the processing path and sit in a queue until someone investigates them.
+9. **BookNook ↔ Stripe:** not present in the implementation. The architecture document's dashed boundary is a proposed test-only flow and must not be interpreted as deployed.
+10. **Operator/deployment ↔ AWS account:** SAM deployment and AWS credentials are required to provision resources. This repository does not define a CI/CD workflow or operator access process.
 
 ## Security-relevant implementation facts
 

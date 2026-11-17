@@ -4,7 +4,7 @@ For an AI-assisted threat-modeling run, begin with the [threat-modeling context]
 
 ## System overview
 
-BookNook is a small book marketplace prototype. Members browse listings, post books for sale, and place a demo order. The implemented checkout records an order and marks a listing sold atomically; it does **not** take payment, calculate shipping, or issue tax/payment invoices. In AWS mode, a DynamoDB Stream triggers a separate Lambda that writes a minimal JSON order receipt to S3. The Stripe flow below is a proposed test-mode extension for threat-modeling exercises and is not implemented.
+BookNook is a small book marketplace prototype. Members browse listings, post books for sale, and place a demo order. The implemented checkout records an order and marks a listing sold atomically; it does **not** take payment, calculate shipping, or issue tax/payment invoices. In AWS mode, a DynamoDB Stream triggers a separate Lambda that writes a minimal JSON order receipt to S3; stream batches that still fail after retries are recorded in an SQS dead-letter queue. The Stripe flow below is a proposed test-mode extension for threat-modeling exercises and is not implemented.
 
 ```mermaid
 flowchart LR
@@ -20,6 +20,7 @@ flowchart LR
     orders[("Amazon DynamoDB<br/>Orders")]
     invoices[("Amazon S3<br/>Order receipts bucket<br/>private, encrypted, versioned")]
     orderStream[("DynamoDB Stream<br/>Orders: NEW_IMAGE")]
+    receiptDlq[("Amazon SQS<br/>Receipt failures DLQ<br/>SSE, 14-day retention")]
     secrets["AWS Secrets Manager<br/>Stripe test-mode API key<br/>and webhook secret"]
   end
   subgraph thirdparty["Third-party services"]
@@ -34,6 +35,7 @@ flowchart LR
   orders -->|"New order records"| orderStream
   orderStream -->|"At-least-once INSERT events"| invoiceLambda
   invoiceLambda -->|"PutObject: invoices/*"| invoices
+  invoiceLambda -->|"On failure after 3 retries:<br/>stream batch metadata"| receiptDlq
   lambda -.->|"Proposed: create Checkout Session<br/>using server-side listing price"| stripe
   lambda -.->|"Proposed: retrieve test-mode secrets"| secrets
   reader -.->|"Proposed: redirect to Stripe-hosted Checkout<br/>and return to the storefront"| stripe
@@ -51,6 +53,7 @@ Solid lines show implemented components and flows; dashed lines show the propose
 | API Gateway → Lambda | Request body, route parameters, verified JWT claims | Lambda takes member ID from the verified `sub` claim, not from caller input |
 | Lambda → DynamoDB | Listings and demo-order records | Function role limited to the two application tables; transactional checkout |
 | Orders table → DynamoDB Stream → receipt Lambda | New order record image, including book title, price, buyer and seller IDs, and order metadata | Stream is configured with `NEW_IMAGE`; stream delivery is at least once; deterministic object key makes retries overwrite the current receipt, while S3 versioning can retain duplicate versions |
+| Receipt Lambda event source → SQS dead-letter queue | Failure record for a stream batch that exhausted retries: shard and sequence-number range, error details, and function metadata; not the order image itself | Event source mapping retries a failing batch up to 3 times and bisects it to isolate poison records; queue uses SQS-managed encryption, denies non-TLS access, and retains messages for 14 days; only the receipt function role can send to it |
 | Receipt Lambda → S3 bucket | Minimal JSON order receipt under the `invoices/` prefix; excludes buyer/seller IDs | Worker role can only `PutObject` under that prefix; S3 blocks public access, enforces TLS, encrypts objects at rest, and versions objects |
 | BookNook backend → Stripe (proposed) | Checkout Session request with server-selected amount, currency, and opaque order reference; signed webhook events back to BookNook | Stripe test mode; keep API and webhook secrets server-side; verify webhook signatures; treat browser redirects as untrusted |
 | Reader device ↔ Stripe (proposed) | Redirect to hosted Checkout and return URL; card details are entered directly on Stripe | HTTPS; do not collect or store card details in BookNook; a browser return is not proof of payment |
@@ -72,7 +75,7 @@ Sensitive or important data: member identifiers and email addresses, listing des
 - **Account takeover:** stolen password, weak recovery flow, token theft, and prolonged browser sessions.
 - **Broken object-level authorization:** changing a book or member identifier to access another reader's records.
 - **Marketplace integrity:** price tampering, duplicate checkout, buying one's own listing, invalid listing content, and automated listing abuse.
-- **Asynchronous receipt processing:** malformed or unexpectedly large stream records, duplicate/retried processing, poison records blocking a batch, excess S3 versions from retries, and accidental exposure or overwrite of receipt objects.
+- **Asynchronous receipt processing:** malformed or unexpectedly large stream records, duplicate/retried processing, poison records blocking a batch, unnoticed dead-letter messages (no alarm or redrive process), stream data expiring before a failed batch is investigated, excess S3 versions from retries, and accidental exposure or overwrite of receipt objects.
 - **Payment integrity (proposed):** forged or replayed webhook events, duplicate event processing, trusting a client-supplied price or success redirect, mismatched order references, stale Checkout Sessions, and test/live mode or key confusion.
 - **Third-party dependency (proposed):** Stripe API outage or compromise, unexpected webhook payloads, exposure or rotation of API/webhook secrets, and accidental use of live credentials during testing.
 - **Sensitive data exposure:** excessive API responses, logs containing tokens, or overly broad database access.
@@ -83,7 +86,7 @@ Sensitive or important data: member identifiers and email addresses, listing des
 ## Deliberate prototype limits
 
 - Checkout records a `PLACED` order only. It does not integrate a payment processor, handle refunds, provide shipping, or issue tax/payment invoices.
-- The Orders table stream triggers a dedicated receipt Lambda that writes a minimal JSON order receipt to the private, encrypted, versioned S3 bucket. Stream processing and S3 writes are not transactionally coupled to checkout; stream delivery is at least once and retry writes may create additional S3 object versions. No receipt download API route exists.
+- The Orders table stream triggers a dedicated receipt Lambda that writes a minimal JSON order receipt to the private, encrypted, versioned S3 bucket. Stream processing and S3 writes are not transactionally coupled to checkout; stream delivery is at least once and retry writes may create additional S3 object versions. Batches that fail after 3 retries are sent to an SQS dead-letter queue, but no alarm, consumer, or redrive process is configured, so missed receipts need manual investigation. No receipt download API route exists.
 - The Stripe boundary and payment flow in this document are a test-mode design for threat modeling only; there is no Stripe SDK, credential, API route, or live payment integration in the app.
 - A future webhook endpoint must be exempted from the API's default Cognito JWT authorizer and instead authenticate events using Stripe signature verification. Do not disable authorization on existing member routes.
 - The browser's demo mode uses local storage and simulated sign-in. It is for UI exploration only and is not an authentication or persistence control.

@@ -16,7 +16,7 @@ Consider:
 
 - Actors and trust zones, including readers, sellers, browsers, AWS services, and deployment operators.
 - Sensitive data and security-relevant operations, including authentication tokens, member identifiers, listings, prices, orders, and receipt objects.
-- Data-flow threats across the browser, Cognito, API Gateway, Lambda, DynamoDB, DynamoDB Streams, and S3 boundaries.
+- Data-flow threats across the browser, Cognito, API Gateway, Lambda, DynamoDB, DynamoDB Streams, SQS, and S3 boundaries.
 - Authentication and authorization, input validation, marketplace integrity, concurrency, data exposure, availability/cost, operational access, and third-party/service dependencies.
 - Controls that are implemented, controls that are only documented as intended, and areas with no control evidenced in the repository.
 

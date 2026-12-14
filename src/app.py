@@ -27,6 +27,7 @@ def _json_default(value):
 
 
 def _owner_id(event):
+    """Return the Cognito user id (JWT "sub" claim) from an API Gateway event, or None."""
     try:
         return event["requestContext"]["authorizer"]["jwt"]["claims"]["sub"]
     except (KeyError, TypeError):

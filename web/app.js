@@ -31,6 +31,7 @@
     modalContent: document.querySelector("#modal-content"),
     toast: document.querySelector("#toast"),
     account: document.querySelector("#account-button"),
+    shelfStats: document.querySelector("#shelf-stats"),
   };
 
   function readMember() {
@@ -119,8 +120,29 @@
     `).join("");
   }
 
+  // Small summary of the listed books, computed in the browser from the books already loaded.
+  function renderShelfStats() {
+    const books = state.books;
+    const prices = books.map((book) => book.priceCents).filter(Number.isFinite);
+    const stats = [
+      ["Books on the shelf", String(books.length)],
+      ["Categories", String(categoriesFor(books).length - 1)],
+      ["Prices from", prices.length ? formatPrice(Math.min(...prices)) : "—"],
+    ];
+    elements.shelfStats.replaceChildren(...stats.map(([label, value]) => {
+      const item = document.createElement("div");
+      const term = document.createElement("dt");
+      const detail = document.createElement("dd");
+      term.textContent = label;
+      detail.textContent = value;
+      item.append(term, detail);
+      return item;
+    }));
+  }
+
   function render() {
     elements.account.textContent = state.member ? "Sign out" : "Sign in";
+    renderShelfStats();
     renderCategories();
     const books = state.books.filter((book) => {
       const query = state.search.toLowerCase();

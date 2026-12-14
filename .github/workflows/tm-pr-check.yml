@@ -126,7 +126,7 @@ jobs:
             --mcp-config "${{ steps.setup.outputs.mcp-config }}" --strict-mcp-config \
             --allowedTools "$ALLOWED" --disallowedTools "$DENIED" \
             --max-turns 60 --output-format json "${model_args[@]}" \
-            > .tm/agent-transcript.json || { echo "::group::agent error (debug)"; python -c "import json;d=json.load(open('.tm/agent-transcript.json'));print({k:d.get(k) for k in ('is_error','subtype','result','num_turns')})" || head -c 2000 .tm/agent-transcript.json; echo "::endgroup::"; exit 1; }
+            > .tm/agent-transcript.json
 
       # GitHub masks secrets in logs, not in artifacts or PR comments.
       - name: Leak check

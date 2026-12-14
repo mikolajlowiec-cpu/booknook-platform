@@ -5,7 +5,7 @@ threatmodeler:
   instance_url: https://tmpst.threatmodeler.net
   # GUID of the baseline threat model. Leave empty until you've created it
   # (setup guide, step 5), then paste it here and commit to main.
-  project_guid: ""
+  project_guid: "12f932c7-56d1-4c6a-9003-042b38c9eebd"
   # Name of the baseline threat model. Letters, digits, spaces and
   # _ . : ; - @ % ! , ? & * $ only.
   project_name: BookNook Platform

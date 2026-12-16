@@ -2,6 +2,17 @@ AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: BookNook serverless book marketplace prototype.
 
+Parameters:
+  NewsletterSenderEmail:
+    Type: String
+    Description: Address the newsletter confirmation emails are sent from. SES must verify it before mail is delivered.
+    Default: newsletter@example.com
+  NewsletterSiteUrl:
+    Type: String
+    Description: Storefront origin (scheme and host, no path or trailing slash). Used in confirmation and unsubscribe links and as the newsletter API's only CORS origin.
+    Default: http://localhost:5500
+    AllowedPattern: "^https?://[^/]+$"
+
 Globals:
   Function:
     Runtime: python3.12
@@ -125,6 +136,59 @@ Resources:
             ProjectionType: ALL
       PointInTimeRecoverySpecification:
         PointInTimeRecoveryEnabled: true
+
+  # Public newsletter API. It is a separate REST API, not part of the
+  # Cognito-protected HTTP API, so every marketplace route keeps the JWT
+  # authorizer. No AWS WAF is attached: this is a test project and a web ACL
+  # has a fixed monthly cost even with no traffic.
+  NewsletterApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: v1
+      EndpointConfiguration:
+        Type: REGIONAL
+      Cors:
+        AllowOrigin: !Sub "'${NewsletterSiteUrl}'"
+        AllowHeaders: "'content-type'"
+        AllowMethods: "'POST,OPTIONS'"
+        MaxAge: "'300'"
+      MethodSettings:
+        - ResourcePath: "/*"
+          HttpMethod: "*"
+          ThrottlingBurstLimit: 10
+          ThrottlingRateLimit: 5
+
+  NewsletterSubscribersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: email
+          AttributeType: S
+        - AttributeName: tokenHash
+          AttributeType: S
+      KeySchema:
+        - AttributeName: email
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: TokenHashIndex
+          KeySchema:
+            - AttributeName: tokenHash
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  NewsletterSenderIdentity:
+    Type: AWS::SES::EmailIdentity
+    Properties:
+      EmailIdentity: !Ref NewsletterSenderEmail
 
   InvoicesBucket:
     Type: AWS::S3::Bucket
@@ -276,6 +340,52 @@ Resources:
                 Type: SQS
                 Destination: !GetAtt ReceiptFailuresQueue.Arn
 
+  NewsletterFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: newsletter.handler
+      Environment:
+        Variables:
+          NEWSLETTER_TABLE: !Ref NewsletterSubscribersTable
+          NEWSLETTER_SENDER: !Ref NewsletterSenderEmail
+          NEWSLETTER_SITE_URL: !Ref NewsletterSiteUrl
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+              Resource: !GetAtt NewsletterSubscribersTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+              Resource: !Sub "${NewsletterSubscribersTable.Arn}/index/TokenHashIndex"
+            - Effect: Allow
+              Action:
+                - ses:SendEmail
+              Resource: !Sub "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${NewsletterSenderEmail}"
+      Events:
+        Subscribe:
+          Type: Api
+          Properties:
+            RestApiId: !Ref NewsletterApi
+            Path: /newsletter/subscriptions
+            Method: POST
+        Confirm:
+          Type: Api
+          Properties:
+            RestApiId: !Ref NewsletterApi
+            Path: /newsletter/confirm
+            Method: POST
+        Unsubscribe:
+          Type: Api
+          Properties:
+            RestApiId: !Ref NewsletterApi
+            Path: /newsletter/unsubscribe
+            Method: POST
+
 Outputs:
   ApiUrl:
     Description: Base URL for the authenticated marketplace API.
@@ -292,3 +402,9 @@ Outputs:
   ReceiptFailuresQueueUrl:
     Description: SQS dead-letter queue for order receipt stream batches that exhaust retries.
     Value: !Ref ReceiptFailuresQueue
+  NewsletterApiUrl:
+    Description: Base URL of the public newsletter REST API. Set it as newsletterApiUrl in web/config.js.
+    Value: !Sub "https://${NewsletterApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${NewsletterApi.Stage}"
+  NewsletterSubscribersTableName:
+    Description: DynamoDB table holding newsletter subscribers and their opt-in state.
+    Value: !Ref NewsletterSubscribersTable

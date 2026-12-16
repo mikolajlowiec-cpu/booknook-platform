@@ -16,7 +16,7 @@ Consider:
 
 - Actors and trust zones, including readers, sellers, browsers, AWS services, and deployment operators.
 - Sensitive data and security-relevant operations, including authentication tokens, member identifiers, listings, prices, orders, and receipt objects.
-- Data-flow threats across the browser, Cognito, API Gateway, Lambda, DynamoDB, DynamoDB Streams, SQS, and S3 boundaries.
+- Data-flow threats across the browser, Cognito, API Gateway, Lambda, DynamoDB, DynamoDB Streams, SQS, S3, and SES boundaries, including the separate public newsletter API.
 - Authentication and authorization, input validation, marketplace integrity, concurrency, data exposure, availability/cost, operational access, and third-party/service dependencies.
 - Controls that are implemented, controls that are only documented as intended, and areas with no control evidenced in the repository.
 
@@ -28,7 +28,8 @@ For each finding, include a concise scenario, affected component/data flow, evid
 |---|---|
 | Browser UI, demo behavior, authentication, and API calls | `web/index.html`, `web/app.js`, `web/config.js` |
 | API routes, identity use, validation, and order transaction | `src/app.py` |
+| Public newsletter sign-up, opt-in tokens, and SES email | `src/newsletter.py` |
 | AWS resources, authorization, IAM, and storage configuration | `template.yaml` |
 | Existing architecture and proposed Stripe exercise | `docs/architecture.md` |
-| API behavior tests | `tests/test_app.py` |
+| API behavior and route-authorization tests | `tests/test_app.py`, `tests/test_newsletter.py`, `tests/test_route_policy.py` |
 | Runtime and deployment overview | `README.md` |

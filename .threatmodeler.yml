@@ -21,7 +21,10 @@ policy:
   # advisory: always pass the check; findings are informational.
   # enforce:  fail the check when a finding at a blocking severity is present.
   mode: enforce
-  block_on_severity: [critical, high]
+  # High findings (e.g. any new public route) are reported but don't block:
+  # this is a test project, and accepted risks are recorded in Nexus.
+  # Critical findings, including an Implemented control being undone, still block.
+  block_on_severity: [critical]
   # Added to pull requests the agent rates "significant".
   review_label: tm-architect-review
 

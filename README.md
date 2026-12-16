@@ -61,7 +61,7 @@ Start the local web server on port `5500` after deployment. The API uses Cognito
 
 The API identifies the seller and buyer from the validated JWT subject, never from a caller-supplied member ID. Checkout updates the listing and inserts the order in one DynamoDB transaction.
 
-The newsletter routes have no authorizer, so they are reachable by anyone. They always give the same answer to a subscribe request whether or not the address is already on the list, store only a SHA-256 hash of the opt-in token, expire unconfirmed sign-ups after 48 hours with a DynamoDB TTL, wait 10 minutes before re-sending a confirmation to the same address, and are throttled per route in API Gateway. In demo mode, the sign-up is kept in browser local storage and no email is sent.
+The newsletter routes have no authorizer, so they are reachable by anyone. They always give the same answer to a subscribe request whether or not the address is already on the list, store only a SHA-256 hash of the opt-in token, expire unconfirmed sign-ups after 48 hours with a DynamoDB TTL, wait 10 minutes before re-sending a confirmation to the same address, reject request bodies over 1 KB before parsing them, and are throttled per route in API Gateway. `tests/test_route_policy.py` checks that only these three routes are public and that path variants (trailing slash, case, encoding) are not routed or let through without authentication. In demo mode, the sign-up is kept in browser local storage and no email is sent.
 
 ## Run tests
 

@@ -12,6 +12,7 @@ anyone on the internet can call them. The handler therefore:
   same address, to limit use of the form to flood someone's inbox.
 """
 
+import base64
 import hashlib
 import json
 import os
@@ -22,6 +23,9 @@ from urllib.parse import urlencode
 
 
 MAX_EMAIL_LENGTH = 254
+# A valid request is well under 400 bytes. Anything larger is rejected before
+# it is decoded or parsed.
+MAX_BODY_BYTES = 1024
 TOKEN_BYTES = 32
 PENDING_TTL = timedelta(hours=48)
 RESEND_COOLDOWN = timedelta(minutes=10)
@@ -54,10 +58,22 @@ def _now():
     return datetime.now(timezone.utc)
 
 
+def _body_too_large(event):
+    raw = event.get("body") or ""
+    if not isinstance(raw, str):
+        return True
+    # A base64 body is about 4/3 the size of the bytes it encodes.
+    limit = MAX_BODY_BYTES * 4 // 3 + 4 if event.get("isBase64Encoded") else MAX_BODY_BYTES
+    return len(raw) > limit
+
+
 def _request_body(event):
+    raw = event.get("body") or ""
     try:
-        body = json.loads(event.get("body") or "")
-    except (json.JSONDecodeError, TypeError):
+        if event.get("isBase64Encoded"):
+            raw = base64.b64decode(raw, validate=True).decode("utf-8")
+        body = json.loads(raw)
+    except (ValueError, TypeError):
         return None
     return body if isinstance(body, dict) else None
 
@@ -215,6 +231,8 @@ def handler(event, context):
     method = event.get("requestContext", {}).get("http", {}).get("method")
     path = event.get("rawPath", "")
 
+    if _body_too_large(event):
+        return _response(413, {"message": "Request body is too large"})
     if method == "POST" and path == "/newsletter/subscriptions":
         return _subscribe(event)
     if method == "POST" and path == "/newsletter/confirm":

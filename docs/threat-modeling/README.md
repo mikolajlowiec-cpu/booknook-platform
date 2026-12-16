@@ -31,5 +31,5 @@ For each finding, include a concise scenario, affected component/data flow, evid
 | Public newsletter sign-up, opt-in tokens, and SES email | `src/newsletter.py` |
 | AWS resources, authorization, IAM, and storage configuration | `template.yaml` |
 | Existing architecture and proposed Stripe exercise | `docs/architecture.md` |
-| API behavior tests | `tests/test_app.py`, `tests/test_newsletter.py` |
+| API behavior and route-authorization tests | `tests/test_app.py`, `tests/test_newsletter.py`, `tests/test_route_policy.py` |
 | Runtime and deployment overview | `README.md` |

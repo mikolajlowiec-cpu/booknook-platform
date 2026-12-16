@@ -56,14 +56,14 @@ The SAM template allows CORS origins `http://localhost:5500` and `http://127.0.0
 | ReceiptFailuresQueue (SQS) | On-failure destination for the receipt function's stream event source. After 3 retries (with batch bisection), Lambda sends a failure record describing the shard and sequence-number range, not the order image. SQS-managed server-side encryption, TLS-only queue policy, 14-day retention. No consumer, alarm, or redrive is configured. `template.yaml`. |
 | Receipts S3 bucket | Private bucket with public access blocked, AES-256 server-side encryption, versioning, and a bucket policy denying insecure transport. Receipt Lambda has `PutObject` only on `invoices/*`; no download path is implemented. `template.yaml`. |
 | Newsletter form | Collects an email address and an explicit consent checkbox, and handles confirm/unsubscribe links by reading the `newsletter` and `token` query parameters and then removing them from the address bar. Demo mode stores sign-ups in local storage only. `web/index.html`, `web/app.js`. |
-| NewsletterFunction | Public, unauthenticated handler for subscribe, confirm and unsubscribe. Validates and lowercases email, requires `consent: true`, generates a 256-bit token, stores only its SHA-256 hash, sends opt-in mail through SES, and applies a 10-minute resend cooldown. `src/newsletter.py`, `template.yaml`. |
+| NewsletterFunction | Public, unauthenticated handler for subscribe, confirm and unsubscribe. Validates and lowercases email, requires `consent: true`, generates a 256-bit token, stores only its SHA-256 hash, sends opt-in mail through SES, and applies a 10-minute resend cooldown. Rejects bodies over 1 KB with 413 before decoding or parsing. `src/newsletter.py`, `template.yaml`. |
 | NewsletterSubscribers DynamoDB table | Keyed by normalized email; stores token hash, status (`PENDING`, `CONFIRMED`, `UNSUBSCRIBED`), consent, confirmation and send timestamps. `TokenHashIndex` GSI; TTL on `expiresAt` deletes unconfirmed sign-ups after 48 hours; encryption at rest and point-in-time recovery. `template.yaml`. |
 | Amazon SES | Sends confirmation emails from the `NewsletterSenderEmail` identity created by the stack. The function may call `ses:SendEmail` only for that identity. `template.yaml`. |
 | Stripe | No runtime component. A future test-mode flow is shown as proposed in `docs/architecture.md` only. |
 
 ## API surface and authorization
 
-The five marketplace routes are connected to the same Lambda and inherit the HTTP API's default Cognito JWT authorizer. The three newsletter routes go to a separate Lambda and set `Authorizer: NONE`, so they are public; API Gateway throttles each to a burst of 10 and 5 requests per second.
+The five marketplace routes are connected to the same Lambda and inherit the HTTP API's default Cognito JWT authorizer. The three newsletter routes go to a separate Lambda and set `Authorizer: NONE`, so they are public; API Gateway throttles each to a burst of 10 and 5 requests per second. `tests/test_route_policy.py` reads `template.yaml` and fails if any other route becomes public, if a public route moves to the marketplace function, or if throttling is removed; it also checks that path variants of every route get a 404 from the newsletter handler and a 401 from the marketplace handler.
 
 | Method and path | Behavior |
 |---|---|

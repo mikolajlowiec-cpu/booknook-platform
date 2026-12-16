@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import unittest
@@ -132,6 +133,26 @@ class NewsletterTests(unittest.TestCase):
         self.table.items["reader@example.com"]["expiresAt"] = int(newsletter._now().timestamp()) - 1
         expired = newsletter.handler(public_event("/newsletter/confirm", {"token": token}), None)
         self.assertEqual(expired["statusCode"], 404)
+
+    def test_rejects_oversized_bodies_before_parsing(self):
+        event = public_event("/newsletter/subscriptions", {"email": "reader@example.com", "consent": True})
+        event["body"] = event["body"][:-1] + ', "padding": "' + "x" * newsletter.MAX_BODY_BYTES + '"}'
+        with patch("src.newsletter.json.loads") as loads:
+            response = newsletter.handler(event, None)
+        self.assertEqual(response["statusCode"], 413)
+        loads.assert_not_called()
+        self.assertEqual(self.ses.sent, [])
+
+        encoded = dict(event, isBase64Encoded=True, body=base64.b64encode(event["body"].encode()).decode())
+        self.assertEqual(newsletter.handler(encoded, None)["statusCode"], 413)
+
+    def test_accepts_base64_encoded_body(self):
+        body = json.dumps({"email": "reader@example.com", "consent": True}).encode()
+        event = public_event("/newsletter/subscriptions", {})
+        event.update(isBase64Encoded=True, body=base64.b64encode(body).decode())
+        self.assertEqual(newsletter.handler(event, None)["statusCode"], 202)
+        bad = dict(event, body="not base64!")
+        self.assertEqual(newsletter.handler(bad, None)["statusCode"], 400)
 
     def test_unsubscribe_answer_does_not_reveal_token_validity(self):
         response = newsletter.handler(public_event("/newsletter/unsubscribe", {"token": "y" * 43}), None)

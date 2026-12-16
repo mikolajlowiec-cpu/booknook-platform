@@ -43,8 +43,8 @@ class FakeSes:
 
 
 def public_event(path, body):
-    # Public routes carry no authorizer context.
-    return {"rawPath": path, "requestContext": {"http": {"method": "POST"}}, "body": json.dumps(body)}
+    # REST API proxy event (payload format 1.0); public routes carry no authorizer context.
+    return {"httpMethod": "POST", "resource": path, "path": path, "body": json.dumps(body)}
 
 
 class NewsletterTests(unittest.TestCase):
@@ -153,6 +153,10 @@ class NewsletterTests(unittest.TestCase):
         self.assertEqual(newsletter.handler(event, None)["statusCode"], 202)
         bad = dict(event, body="not base64!")
         self.assertEqual(newsletter.handler(bad, None)["statusCode"], 400)
+
+    def test_responses_allow_only_the_storefront_origin(self):
+        response = self.subscribe()
+        self.assertEqual(response["headers"]["access-control-allow-origin"], "https://booknook.example")
 
     def test_unsubscribe_answer_does_not_reveal_token_validity(self):
         response = newsletter.handler(public_event("/newsletter/unsubscribe", {"token": "y" * 43}), None)

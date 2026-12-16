@@ -9,8 +9,9 @@ Parameters:
     Default: newsletter@example.com
   NewsletterSiteUrl:
     Type: String
-    Description: Storefront URL used to build confirmation and unsubscribe links.
+    Description: Storefront origin (scheme and host, no path or trailing slash). Used in confirmation and unsubscribe links and as the newsletter API's only CORS origin.
     Default: http://localhost:5500
+    AllowedPattern: "^https?://[^/]+$"
 
 Globals:
   Function:
@@ -44,17 +45,6 @@ Resources:
               Audience:
                 - !Ref BookNookWebClient
         DefaultAuthorizer: CognitoAuthorizer
-      # The newsletter routes are public, so they get tight per-route throttling.
-      RouteSettings:
-        "POST /newsletter/subscriptions":
-          ThrottlingBurstLimit: 10
-          ThrottlingRateLimit: 5
-        "POST /newsletter/confirm":
-          ThrottlingBurstLimit: 10
-          ThrottlingRateLimit: 5
-        "POST /newsletter/unsubscribe":
-          ThrottlingBurstLimit: 10
-          ThrottlingRateLimit: 5
 
   BookNookUserPool:
     Type: AWS::Cognito::UserPool
@@ -146,6 +136,100 @@ Resources:
             ProjectionType: ALL
       PointInTimeRecoverySpecification:
         PointInTimeRecoveryEnabled: true
+
+  # Public newsletter API. It is a separate REST API, not part of the
+  # Cognito-protected HTTP API, so every marketplace route keeps the JWT
+  # authorizer and AWS WAF can be attached (WAF does not support HTTP APIs).
+  NewsletterApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: v1
+      EndpointConfiguration:
+        Type: REGIONAL
+      Cors:
+        AllowOrigin: !Sub "'${NewsletterSiteUrl}'"
+        AllowHeaders: "'content-type'"
+        AllowMethods: "'POST,OPTIONS'"
+        MaxAge: "'300'"
+      MethodSettings:
+        - ResourcePath: "/*"
+          HttpMethod: "*"
+          ThrottlingBurstLimit: 10
+          ThrottlingRateLimit: 5
+
+  NewsletterWebAcl:
+    Type: AWS::WAFv2::WebACL
+    Properties:
+      Name: !Sub "${AWS::StackName}-newsletter"
+      Scope: REGIONAL
+      DefaultAction:
+        Allow: {}
+      VisibilityConfig:
+        SampledRequestsEnabled: true
+        CloudWatchMetricsEnabled: true
+        MetricName: !Sub "${AWS::StackName}-newsletter"
+      Rules:
+        - Name: RateLimitPerIp
+          Priority: 0
+          Action:
+            Block: {}
+          Statement:
+            RateBasedStatement:
+              AggregateKeyType: IP
+              EvaluationWindowSec: 300
+              Limit: 100
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: newsletter-rate-limit-per-ip
+        - Name: BodySizeLimit
+          Priority: 1
+          Action:
+            Block: {}
+          Statement:
+            SizeConstraintStatement:
+              FieldToMatch:
+                Body:
+                  OversizeHandling: MATCH
+              ComparisonOperator: GT
+              Size: 1024
+              TextTransformations:
+                - Priority: 0
+                  Type: NONE
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: newsletter-body-size-limit
+        - Name: AWSManagedIpReputation
+          Priority: 2
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesAmazonIpReputationList
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: newsletter-ip-reputation
+        - Name: AWSManagedCommonRules
+          Priority: 3
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesCommonRuleSet
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: newsletter-common-rules
+
+  NewsletterWebAclAssociation:
+    Type: AWS::WAFv2::WebACLAssociation
+    Properties:
+      ResourceArn: !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}::/restapis/${NewsletterApi}/stages/${NewsletterApi.Stage}"
+      WebACLArn: !GetAtt NewsletterWebAcl.Arn
 
   NewsletterSubscribersTable:
     Type: AWS::DynamoDB::Table
@@ -357,29 +441,23 @@ Resources:
               Resource: !Sub "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${NewsletterSenderEmail}"
       Events:
         Subscribe:
-          Type: HttpApi
+          Type: Api
           Properties:
-            ApiId: !Ref BookNookApi
+            RestApiId: !Ref NewsletterApi
             Path: /newsletter/subscriptions
             Method: POST
-            Auth:
-              Authorizer: NONE
         Confirm:
-          Type: HttpApi
+          Type: Api
           Properties:
-            ApiId: !Ref BookNookApi
+            RestApiId: !Ref NewsletterApi
             Path: /newsletter/confirm
             Method: POST
-            Auth:
-              Authorizer: NONE
         Unsubscribe:
-          Type: HttpApi
+          Type: Api
           Properties:
-            ApiId: !Ref BookNookApi
+            RestApiId: !Ref NewsletterApi
             Path: /newsletter/unsubscribe
             Method: POST
-            Auth:
-              Authorizer: NONE
 
 Outputs:
   ApiUrl:
@@ -397,6 +475,9 @@ Outputs:
   ReceiptFailuresQueueUrl:
     Description: SQS dead-letter queue for order receipt stream batches that exhaust retries.
     Value: !Ref ReceiptFailuresQueue
+  NewsletterApiUrl:
+    Description: Base URL of the public newsletter REST API (behind AWS WAF). Set it as newsletterApiUrl in web/config.js.
+    Value: !Sub "https://${NewsletterApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${NewsletterApi.Stage}"
   NewsletterSubscribersTableName:
     Description: DynamoDB table holding newsletter subscribers and their opt-in state.
     Value: !Ref NewsletterSubscribersTable

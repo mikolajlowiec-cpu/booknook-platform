@@ -1,9 +1,10 @@
 """Checks which API routes are public and which require the Cognito authorizer.
 
-The HTTP API uses Cognito as its default authorizer, and only the newsletter
-routes opt out with `Authorizer: NONE`. These tests read template.yaml and
-fail if a route becomes public by accident, if a public route lands on the
-marketplace function, or if a public route loses its throttling.
+The marketplace HTTP API uses Cognito as its default authorizer and must have
+no public routes. The public newsletter routes live on a separate REST API
+(NewsletterApi) that is throttled and sits behind AWS WAF. These tests read
+template.yaml and fail if a route ends up on the wrong API, if the marketplace
+API gets a public route, or if the newsletter API loses its WAF or throttling.
 """
 
 import json
@@ -16,7 +17,7 @@ from src import app, newsletter
 
 
 TEMPLATE = Path(__file__).resolve().parent.parent / "template.yaml"
-PUBLIC_ROUTES = {
+NEWSLETTER_ROUTES = {
     ("POST", "/newsletter/subscriptions"),
     ("POST", "/newsletter/confirm"),
     ("POST", "/newsletter/unsubscribe"),
@@ -30,28 +31,38 @@ MARKETPLACE_ROUTES = {
 }
 
 
-def read_routes():
-    """Return {(method, path): {"function": name, "public": bool}} from the template."""
+def resource_block(template, name):
+    match = re.search(rf"^  {name}:\n((?:    .*\n|\n)+)", template, re.MULTILINE)
+    return match.group(1) if match else ""
+
+
+def read_routes(template):
+    """Return {(method, path): route} for every API event in the template."""
     routes = {}
     resource = None
     current = None
-    for line in TEMPLATE.read_text().splitlines():
+    for line in template.splitlines():
         top = re.match(r"^  (\w+):\s*$", line)
         if top:
             resource = top.group(1)
             current = None
             continue
-        if re.match(r"^\s+Type: HttpApi\s*$", line):
-            current = {"function": resource, "public": False, "path": None, "method": None}
+        event_type = re.match(r"^\s+Type: (HttpApi|Api)\s*$", line)
+        if event_type:
+            current = {"function": resource, "type": event_type.group(1), "api": None,
+                       "path": None, "method": None, "authorizer": None}
             continue
         if current is None:
             continue
-        for key in ("Path", "Method"):
-            match = re.match(rf"^\s+{key}: (\S+)\s*$", line)
+        for key, pattern in (
+            ("path", r"Path: (\S+)"),
+            ("method", r"Method: (\S+)"),
+            ("api", r"(?:ApiId|RestApiId): !Ref (\w+)"),
+            ("authorizer", r"Authorizer: (\S+)"),
+        ):
+            match = re.match(rf"^\s+{pattern}\s*$", line)
             if match:
-                current[key.lower()] = match.group(1)
-        if re.match(r"^\s+Authorizer: NONE\s*$", line):
-            current["public"] = True
+                current[key] = match.group(1)
         if current["path"] and current["method"]:
             routes[(current["method"], current["path"])] = current
     return routes
@@ -60,34 +71,53 @@ def read_routes():
 class RoutePolicyTests(unittest.TestCase):
     def setUp(self):
         self.template = TEMPLATE.read_text()
-        self.routes = read_routes()
-
-    def test_default_authorizer_is_cognito(self):
-        self.assertRegex(self.template, r"\n        DefaultAuthorizer: CognitoAuthorizer\n")
+        self.routes = read_routes(self.template)
 
     def test_every_route_is_known(self):
-        self.assertEqual(set(self.routes), PUBLIC_ROUTES | MARKETPLACE_ROUTES)
+        self.assertEqual(set(self.routes), NEWSLETTER_ROUTES | MARKETPLACE_ROUTES)
 
-    def test_only_newsletter_routes_are_public(self):
-        public = {key for key, route in self.routes.items() if route["public"]}
-        self.assertEqual(public, PUBLIC_ROUTES)
-
-    def test_public_and_protected_routes_use_separate_functions(self):
-        for key in PUBLIC_ROUTES:
-            self.assertEqual(self.routes[key]["function"], "NewsletterFunction", key)
+    def test_marketplace_api_has_cognito_default_and_no_public_routes(self):
+        api = resource_block(self.template, "BookNookApi")
+        self.assertIn("DefaultAuthorizer: CognitoAuthorizer", api)
+        self.assertNotIn("RouteSettings", api)
         for key in MARKETPLACE_ROUTES:
-            self.assertEqual(self.routes[key]["function"], "BookNookFunction", key)
-            self.assertFalse(self.routes[key]["public"], key)
+            route = self.routes[key]
+            self.assertEqual((route["type"], route["api"], route["function"]),
+                             ("HttpApi", "BookNookApi", "BookNookFunction"), key)
+            self.assertIsNone(route["authorizer"], key)
+        self.assertNotIn("Authorizer: NONE", self.template)
 
-    def test_public_routes_are_throttled(self):
-        for method, path in PUBLIC_ROUTES:
-            block = re.search(
-                rf'"{method} {re.escape(path)}":\n\s+ThrottlingBurstLimit: (\d+)\n\s+ThrottlingRateLimit: (\d+)',
-                self.template,
-            )
-            self.assertIsNotNone(block, path)
-            self.assertLessEqual(int(block.group(1)), 10)
-            self.assertLessEqual(int(block.group(2)), 5)
+    def test_newsletter_routes_only_on_newsletter_api(self):
+        for key in NEWSLETTER_ROUTES:
+            route = self.routes[key]
+            self.assertEqual((route["type"], route["api"], route["function"]),
+                             ("Api", "NewsletterApi", "NewsletterFunction"), key)
+        on_newsletter_api = {key for key, route in self.routes.items() if route["api"] == "NewsletterApi"}
+        self.assertEqual(on_newsletter_api, NEWSLETTER_ROUTES)
+
+    def test_newsletter_api_is_throttled(self):
+        api = resource_block(self.template, "NewsletterApi")
+        burst = re.search(r"ThrottlingBurstLimit: (\d+)", api)
+        rate = re.search(r"ThrottlingRateLimit: (\d+)", api)
+        self.assertIn('ResourcePath: "/*"', api)
+        self.assertLessEqual(int(burst.group(1)), 10)
+        self.assertLessEqual(int(rate.group(1)), 5)
+
+    def test_newsletter_api_is_behind_waf(self):
+        association = resource_block(self.template, "NewsletterWebAclAssociation")
+        self.assertIn("/restapis/${NewsletterApi}/stages/${NewsletterApi.Stage}", association)
+        self.assertIn("!GetAtt NewsletterWebAcl.Arn", association)
+
+        acl = resource_block(self.template, "NewsletterWebAcl")
+        self.assertIn("Scope: REGIONAL", acl)
+        rate = re.search(r"RateBasedStatement:\n\s+AggregateKeyType: IP\n\s+EvaluationWindowSec: \d+\n\s+Limit: (\d+)", acl)
+        self.assertIsNotNone(rate)
+        self.assertLessEqual(int(rate.group(1)), 100)
+        size = re.search(r"SizeConstraintStatement:\n(?:\s+(?!Size:).*\n)*?\s+ComparisonOperator: GT\n\s+Size: (\d+)", acl)
+        self.assertIsNotNone(size)
+        self.assertLessEqual(int(size.group(1)), newsletter.MAX_BODY_BYTES)
+        self.assertIn("AWSManagedRulesAmazonIpReputationList", acl)
+        self.assertIn("AWSManagedRulesCommonRuleSet", acl)
 
 
 PATH_VARIANTS = [
@@ -112,25 +142,23 @@ class PathVariantTests(unittest.TestCase):
     """Path variants must not reach a handler action or skip authentication."""
 
     def test_newsletter_handler_only_answers_exact_paths(self):
+        body = json.dumps({"email": "reader@example.com", "consent": True, "token": "t" * 43})
         with patch("src.newsletter._subscribers_table") as table, patch("src.newsletter._ses_client") as ses:
-            for method, path in PUBLIC_ROUTES:
+            for method, path in NEWSLETTER_ROUTES:
                 for variant in variants(path):
-                    event = {
-                        "rawPath": variant,
-                        "requestContext": {"http": {"method": method}},
-                        "body": json.dumps({"email": "reader@example.com", "consent": True, "token": "t" * 43}),
-                    }
-                    response = newsletter.handler(event, None)
-                    self.assertEqual(response["statusCode"], 404, variant)
-            # GET and other methods on the exact public paths are not routes either.
-            for _, path in PUBLIC_ROUTES:
-                event = {"rawPath": path, "requestContext": {"http": {"method": "GET"}}, "body": None}
+                    for resource in (path, variant):
+                        event = {"httpMethod": method, "resource": resource, "path": variant, "body": body}
+                        self.assertEqual(newsletter.handler(event, None)["statusCode"], 404, variant)
+                # A path that matches but a resource that does not is rejected too.
+                event = {"httpMethod": method, "resource": "/{proxy+}", "path": path, "body": body}
+                self.assertEqual(newsletter.handler(event, None)["statusCode"], 404, path)
+                event = {"httpMethod": "GET", "resource": path, "path": path, "body": None}
                 self.assertEqual(newsletter.handler(event, None)["statusCode"], 404, path)
         table.assert_not_called()
         ses.assert_not_called()
 
     def test_marketplace_handler_requires_identity_for_every_path(self):
-        paths = [path for _, path in MARKETPLACE_ROUTES] + [path for _, path in PUBLIC_ROUTES]
+        paths = [path for _, path in MARKETPLACE_ROUTES] + [path for _, path in NEWSLETTER_ROUTES]
         for method in ("GET", "POST"):
             for path in paths:
                 for variant in [path] + variants(path):

@@ -32,7 +32,8 @@ When configured with API and Cognito values, the browser calls the AWS API. The 
 - A DynamoDB Stream on the Orders table with `NEW_IMAGE` records.
 - A private S3 bucket for generated order receipt objects.
 - An encrypted SQS dead-letter queue that records receipt stream batches that exhaust retries.
-- A third Python 3.12 Lambda function behind three public (no authorizer) newsletter routes.
+- A separate, public Amazon API Gateway REST API for the three newsletter routes, throttled and protected by an AWS WAF regional web ACL.
+- A third Python 3.12 Lambda function behind the newsletter API.
 - A DynamoDB table for newsletter subscribers with a token-hash index and TTL.
 - An Amazon SES email identity used to send newsletter confirmation emails.
 
@@ -47,7 +48,9 @@ The SAM template allows CORS origins `http://localhost:5500` and `http://127.0.0
 | Reader's browser | Displays storefront, filters/searches books, collects listing details, starts demo checkout, and displays the member's orders/listings. `web/index.html` and `web/app.js`. |
 | Browser demo storage | Stores demo listings and orders in local storage and simulated member state in session storage. `web/app.js`. |
 | Amazon Cognito | In AWS mode, handles email/password sign-up, email verification, and sign-in; issues ID tokens. `template.yaml`, `web/app.js`. |
-| API Gateway HTTP API | Exposes the five marketplace routes behind the Cognito JWT authorizer and three public newsletter routes with per-route throttling. `template.yaml`. |
+| API Gateway HTTP API | Exposes the five marketplace routes, all behind the Cognito JWT authorizer. It has no public routes. `template.yaml`. |
+| Newsletter REST API (API Gateway) | Separate public REST API (`NewsletterApi`, stage `v1`) for the three newsletter routes. No authorizer. Stage throttling of burst 10 and 5 requests per second; CORS allows only the `NewsletterSiteUrl` origin. `template.yaml`. |
+| AWS WAF web ACL | Regional web ACL attached to the newsletter API stage. Blocks more than 100 requests per 5 minutes from one IP and request bodies over 1 KB, and applies `AWSManagedRulesAmazonIpReputationList` and `AWSManagedRulesCommonRuleSet`. CloudWatch metrics and sampled requests are on. `template.yaml`. |
 | BookNook Lambda | Validates listing input, derives member identity from verified claims, queries DynamoDB, and performs checkout transaction. `src/app.py`, `template.yaml`. |
 | BookListings DynamoDB table | Stores book listing data, including seller ID, title, author, condition, description, category, price, status, and timestamps. `template.yaml`, `src/app.py`. |
 | Orders DynamoDB table | Stores order ID, buyer and seller IDs, book ID, title, price, status, and creation time. `template.yaml`, `src/app.py`. |
@@ -63,7 +66,7 @@ The SAM template allows CORS origins `http://localhost:5500` and `http://127.0.0
 
 ## API surface and authorization
 
-The five marketplace routes are connected to the same Lambda and inherit the HTTP API's default Cognito JWT authorizer. The three newsletter routes go to a separate Lambda and set `Authorizer: NONE`, so they are public; API Gateway throttles each to a burst of 10 and 5 requests per second. `tests/test_route_policy.py` reads `template.yaml` and fails if any other route becomes public, if a public route moves to the marketplace function, or if throttling is removed; it also checks that path variants of every route get a 404 from the newsletter handler and a 401 from the marketplace handler.
+The five marketplace routes are connected to the same Lambda and inherit the HTTP API's default Cognito JWT authorizer. The HTTP API has no public routes. The three newsletter routes are on a separate public REST API, go to a separate Lambda, and sit behind AWS WAF and stage throttling. `tests/test_route_policy.py` reads `template.yaml` and fails if a marketplace route becomes public, if a newsletter route moves to the marketplace API or function, or if the WAF association, its rules or the throttling are removed; it also checks that path variants of every route get a 404 from the newsletter handler and a 401 from the marketplace handler.
 
 | Method and path | Behavior |
 |---|---|
@@ -86,7 +89,7 @@ The API implementation and route behavior are in `src/app.py`; route, authorizer
 4. **Checkout:** browser requests checkout with ID token → Lambda reads listing → DynamoDB transaction changes listing status and inserts an order → response returns order metadata to browser.
 5. **Account views:** browser requests own listings or orders with ID token → Lambda scopes the DynamoDB query to the member ID from verified claims → browser.
 6. **Order receipt generation:** a successful order transaction inserts an order; DynamoDB Streams delivers its new image to a separate Lambda, which writes a minimal JSON receipt to S3. This is asynchronous and at-least-once. Retries overwrite the current object but may add S3 object versions; there is no receipt retrieval endpoint. If a batch still fails after 3 retries, Lambda sends a failure record to the SQS dead-letter queue and the stream moves on.
-7. **Newsletter sign-up:** browser (no token) → API Gateway public route → newsletter Lambda → subscribers table, then Lambda → SES → subscriber's mailbox. The reader opens the emailed link in the storefront, which posts the token to the confirm or unsubscribe route.
+7. **Newsletter sign-up:** browser (no token) → AWS WAF → newsletter REST API → newsletter Lambda → subscribers table, then Lambda → SES → subscriber's mailbox. The reader opens the emailed link in the storefront, which posts the token to the confirm or unsubscribe route.
 8. **Payment (future exercise):** a test-mode Stripe flow is proposed in `docs/architecture.md`; there is no Stripe API, webhook endpoint, credential, or payment status in the current implementation.
 
 ## Data to consider
@@ -114,7 +117,7 @@ The API implementation and route behavior are in `src/app.py`; route, authorizer
 6. **Orders table ↔ DynamoDB Streams ↔ receipt Lambda:** stream records contain the full new order image, including buyer and seller IDs, crossing into a separate Lambda execution context.
 7. **Receipt Lambda ↔ S3:** worker writes minimized receipt content to a private object prefix using a deterministic order-based key.
 8. **Receipt event source ↔ SQS dead-letter queue:** failure records for exhausted stream batches leave the processing path and sit in a queue until someone investigates them.
-9. **Internet ↔ public newsletter routes:** anyone can call these three routes without credentials; API Gateway throttling and Lambda validation are the only controls.
+9. **Internet ↔ public newsletter routes:** anyone can call these three routes without credentials. They are on a separate REST API, so the marketplace API keeps no public routes. Controls are AWS WAF (per-IP rate limit, body size limit, managed rules), stage throttling and Lambda validation.
 10. **Newsletter Lambda ↔ Amazon SES ↔ subscriber mailbox:** BookNook sends email to addresses supplied by unauthenticated callers; the mailbox is outside BookNook's control.
 11. **BookNook ↔ Stripe:** not present in the implementation. The architecture document's dashed boundary is a proposed test-only flow and must not be interpreted as deployed.
 12. **Operator/deployment ↔ AWS account:** SAM deployment and AWS credentials are required to provision resources. This repository does not define a CI/CD workflow or operator access process.
@@ -125,7 +128,7 @@ The API implementation and route behavior are in `src/app.py`; route, authorizer
 - The API derives seller and buyer identity from authorizer claims rather than caller-supplied member IDs.
 - Checkout uses a conditional DynamoDB transaction to prevent a sold/unavailable listing or self-purchase from becoming a successful order.
 - Browser demo authentication and local storage are convenience behavior only; they are not security controls.
-- The newsletter routes are the only unauthenticated API routes. There is no CAPTCHA, WAF, SES bounce/complaint handling, or newsletter sending job.
+- The newsletter routes are the only unauthenticated API routes, and they are on their own API behind AWS WAF. There is no CAPTCHA, SES bounce/complaint handling, or newsletter sending job.
 - The app has no payment processing, tax/payment invoice generation, receipt retrieval, delivery, rate limiting, moderation, audit pipeline, monitoring configuration, or production hosting definition evidenced here.
 - S3 public-access blocking, default encryption, versioning, and TLS enforcement are configured in the SAM template. The receipt generator writes JSON order summaries, not formal invoices.
 

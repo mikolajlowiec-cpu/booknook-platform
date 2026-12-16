@@ -1,7 +1,9 @@
 """Newsletter sign-up with double opt-in.
 
-These routes are public: they are not behind the Cognito JWT authorizer, so
-anyone on the internet can call them. The handler therefore:
+These routes are public, so they live on their own REST API
+(NewsletterApi in template.yaml), separate from the Cognito-protected
+marketplace HTTP API. AWS WAF and API Gateway throttling sit in front of
+them. The handler also:
 
 - validates and normalizes the email address,
 - always answers subscribe requests with the same generic response, so the
@@ -19,7 +21,7 @@ import os
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 
 MAX_EMAIL_LENGTH = 254
@@ -34,10 +36,21 @@ TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]{20,100}$")
 GENERIC_SUBSCRIBE_MESSAGE = "If that address can receive email, a confirmation link is on its way."
 
 
+def _allowed_origin():
+    parts = urlsplit(os.environ.get("NEWSLETTER_SITE_URL", "http://localhost:5500"))
+    return f"{parts.scheme}://{parts.netloc}"
+
+
 def _response(status_code, body):
+    # The newsletter REST API uses Lambda proxy integration, so the function
+    # itself must return the CORS header. Only the storefront origin is allowed.
     return {
         "statusCode": status_code,
-        "headers": {"content-type": "application/json"},
+        "headers": {
+            "content-type": "application/json",
+            "access-control-allow-origin": _allowed_origin(),
+            "vary": "Origin",
+        },
         "body": json.dumps(body),
     }
 
@@ -227,16 +240,23 @@ def _unsubscribe(event):
     return _response(200, {"status": "UNSUBSCRIBED"})
 
 
+ROUTES = {
+    "/newsletter/subscriptions": _subscribe,
+    "/newsletter/confirm": _confirm,
+    "/newsletter/unsubscribe": _unsubscribe,
+}
+
+
 def handler(event, context):
-    method = event.get("requestContext", {}).get("http", {}).get("method")
-    path = event.get("rawPath", "")
+    # Lambda proxy event from the newsletter REST API (payload format 1.0).
+    # Both the matched resource and the request path must be an exact route.
+    method = event.get("httpMethod")
+    resource = event.get("resource")
+    path = event.get("path")
 
     if _body_too_large(event):
         return _response(413, {"message": "Request body is too large"})
-    if method == "POST" and path == "/newsletter/subscriptions":
-        return _subscribe(event)
-    if method == "POST" and path == "/newsletter/confirm":
-        return _confirm(event)
-    if method == "POST" and path == "/newsletter/unsubscribe":
-        return _unsubscribe(event)
+    action = ROUTES.get(path)
+    if method == "POST" and action and resource == path:
+        return action(event)
     return _response(404, {"message": "Route not found"})

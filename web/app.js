@@ -2,6 +2,7 @@
   const config = window.BOOKNOOK_CONFIG || {};
   const apiUrl = (config.apiUrl || "").replace(/\/+$/, "");
   const demoMode = !apiUrl;
+  const newsletterApiUrl = (config.newsletterApiUrl || "").replace(/\/+$/, "");
   const sampleBooks = [
     { bookId: "demo-1", title: "The Secret History", author: "Donna Tartt", condition: "Very good", category: "Fiction", priceCents: 1250, sellerId: "reader-1", status: "LISTED", createdAt: "2025-03-08", description: "A campus classic, ready for another read." },
     { bookId: "demo-2", title: "Braiding Sweetgrass", author: "Robin Wall Kimmerer", condition: "Good", category: "Nature", priceCents: 1480, sellerId: "reader-2", status: "LISTED", createdAt: "2025-03-07", description: "Beautifully read and lovingly kept." },
@@ -66,8 +67,11 @@
 
   async function request(path, options = {}) {
     const token = options.public ? null : state.member?.idToken;
-    const { public: _public, ...fetchOptions } = options;
-    const response = await fetch(`${apiUrl}${path}`, {
+    const { public: isPublic, ...fetchOptions } = options;
+    // Public newsletter calls go to their own API (behind AWS WAF) without a token.
+    const base = isPublic ? newsletterApiUrl : apiUrl;
+    if (isPublic && !base) throw new Error("Add newsletterApiUrl to web/config.js to enable the newsletter.");
+    const response = await fetch(`${base}${path}`, {
       ...fetchOptions,
       headers: {
         "content-type": "application/json",

@@ -139,7 +139,8 @@ Resources:
 
   # Public newsletter API. It is a separate REST API, not part of the
   # Cognito-protected HTTP API, so every marketplace route keeps the JWT
-  # authorizer and AWS WAF can be attached (WAF does not support HTTP APIs).
+  # authorizer. No AWS WAF is attached: this is a test project and a web ACL
+  # has a fixed monthly cost even with no traffic.
   NewsletterApi:
     Type: AWS::Serverless::Api
     Properties:
@@ -156,80 +157,6 @@ Resources:
           HttpMethod: "*"
           ThrottlingBurstLimit: 10
           ThrottlingRateLimit: 5
-
-  NewsletterWebAcl:
-    Type: AWS::WAFv2::WebACL
-    Properties:
-      Name: !Sub "${AWS::StackName}-newsletter"
-      Scope: REGIONAL
-      DefaultAction:
-        Allow: {}
-      VisibilityConfig:
-        SampledRequestsEnabled: true
-        CloudWatchMetricsEnabled: true
-        MetricName: !Sub "${AWS::StackName}-newsletter"
-      Rules:
-        - Name: RateLimitPerIp
-          Priority: 0
-          Action:
-            Block: {}
-          Statement:
-            RateBasedStatement:
-              AggregateKeyType: IP
-              EvaluationWindowSec: 300
-              Limit: 100
-          VisibilityConfig:
-            SampledRequestsEnabled: true
-            CloudWatchMetricsEnabled: true
-            MetricName: newsletter-rate-limit-per-ip
-        - Name: BodySizeLimit
-          Priority: 1
-          Action:
-            Block: {}
-          Statement:
-            SizeConstraintStatement:
-              FieldToMatch:
-                Body:
-                  OversizeHandling: MATCH
-              ComparisonOperator: GT
-              Size: 1024
-              TextTransformations:
-                - Priority: 0
-                  Type: NONE
-          VisibilityConfig:
-            SampledRequestsEnabled: true
-            CloudWatchMetricsEnabled: true
-            MetricName: newsletter-body-size-limit
-        - Name: AWSManagedIpReputation
-          Priority: 2
-          OverrideAction:
-            None: {}
-          Statement:
-            ManagedRuleGroupStatement:
-              VendorName: AWS
-              Name: AWSManagedRulesAmazonIpReputationList
-          VisibilityConfig:
-            SampledRequestsEnabled: true
-            CloudWatchMetricsEnabled: true
-            MetricName: newsletter-ip-reputation
-        - Name: AWSManagedCommonRules
-          Priority: 3
-          OverrideAction:
-            None: {}
-          Statement:
-            ManagedRuleGroupStatement:
-              VendorName: AWS
-              Name: AWSManagedRulesCommonRuleSet
-          VisibilityConfig:
-            SampledRequestsEnabled: true
-            CloudWatchMetricsEnabled: true
-            MetricName: newsletter-common-rules
-
-  NewsletterWebAclAssociation:
-    Type: AWS::WAFv2::WebACLAssociation
-    Properties:
-      ResourceArn: !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}::/restapis/${NewsletterApi}/stages/${NewsletterApi.Stage}"
-      WebACLArn: !GetAtt NewsletterWebAcl.Arn
 
   NewsletterSubscribersTable:
     Type: AWS::DynamoDB::Table
@@ -476,7 +403,7 @@ Outputs:
     Description: SQS dead-letter queue for order receipt stream batches that exhaust retries.
     Value: !Ref ReceiptFailuresQueue
   NewsletterApiUrl:
-    Description: Base URL of the public newsletter REST API (behind AWS WAF). Set it as newsletterApiUrl in web/config.js.
+    Description: Base URL of the public newsletter REST API. Set it as newsletterApiUrl in web/config.js.
     Value: !Sub "https://${NewsletterApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${NewsletterApi.Stage}"
   NewsletterSubscribersTableName:
     Description: DynamoDB table holding newsletter subscribers and their opt-in state.

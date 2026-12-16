@@ -2,9 +2,9 @@
 
 The marketplace HTTP API uses Cognito as its default authorizer and must have
 no public routes. The public newsletter routes live on a separate REST API
-(NewsletterApi) that is throttled and sits behind AWS WAF. These tests read
-template.yaml and fail if a route ends up on the wrong API, if the marketplace
-API gets a public route, or if the newsletter API loses its WAF or throttling.
+(NewsletterApi) that is throttled. These tests read template.yaml and fail if
+a route ends up on the wrong API, if the marketplace API gets a public route,
+or if the newsletter API loses its throttling.
 """
 
 import json
@@ -103,22 +103,10 @@ class RoutePolicyTests(unittest.TestCase):
         self.assertLessEqual(int(burst.group(1)), 10)
         self.assertLessEqual(int(rate.group(1)), 5)
 
-    def test_newsletter_api_is_behind_waf(self):
-        association = resource_block(self.template, "NewsletterWebAclAssociation")
-        self.assertIn("/restapis/${NewsletterApi}/stages/${NewsletterApi.Stage}", association)
-        self.assertIn("!GetAtt NewsletterWebAcl.Arn", association)
-
-        acl = resource_block(self.template, "NewsletterWebAcl")
-        self.assertIn("Scope: REGIONAL", acl)
-        rate = re.search(r"RateBasedStatement:\n\s+AggregateKeyType: IP\n\s+EvaluationWindowSec: \d+\n\s+Limit: (\d+)", acl)
-        self.assertIsNotNone(rate)
-        self.assertLessEqual(int(rate.group(1)), 100)
-        size = re.search(r"SizeConstraintStatement:\n(?:\s+(?!Size:).*\n)*?\s+ComparisonOperator: GT\n\s+Size: (\d+)", acl)
-        self.assertIsNotNone(size)
-        self.assertLessEqual(int(size.group(1)), newsletter.MAX_BODY_BYTES)
-        self.assertIn("AWSManagedRulesAmazonIpReputationList", acl)
-        self.assertIn("AWSManagedRulesCommonRuleSet", acl)
-
+    def test_no_paid_always_on_resources(self):
+        # Test project: keep resources that have a fixed monthly cost out of the stack.
+        for resource_type in ("AWS::WAFv2::", "AWS::EC2::NatGateway", "AWS::KMS::Key"):
+            self.assertNotIn(resource_type, self.template)
 
 PATH_VARIANTS = [
     "{path}/",

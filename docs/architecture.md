@@ -21,7 +21,6 @@ flowchart LR
     invoices[("Amazon S3<br/>Order receipts bucket<br/>private, encrypted, versioned")]
     orderStream[("DynamoDB Stream<br/>Orders: NEW_IMAGE")]
     receiptDlq[("Amazon SQS<br/>Receipt failures DLQ<br/>SSE, 14-day retention")]
-    waf["AWS WAF web ACL<br/>rate limit per IP, 1 KB body limit,<br/>AWS managed rules"]
     newsletterApi["Amazon API Gateway<br/>Newsletter REST API<br/>public, throttled"]
     newsletterLambda["AWS Lambda<br/>Newsletter sign-up"]
     subscribers[("Amazon DynamoDB<br/>NewsletterSubscribers<br/>TTL on pending sign-ups")]
@@ -40,8 +39,7 @@ flowchart LR
   api -->|"Verified JWT claims"| lambda
   lambda -->|"Scoped table permissions"| books
   lambda -->|"Scoped table permissions"| orders
-  reader -->|"HTTPS, no token: subscribe, confirm,<br/>unsubscribe"| waf
-  waf -->|"Requests that pass WAF rules"| newsletterApi
+  reader -->|"HTTPS, no token: subscribe, confirm,<br/>unsubscribe"| newsletterApi
   newsletterApi -->|"Unauthenticated newsletter requests"| newsletterLambda
   newsletterLambda -->|"Get/Put/Update item,<br/>query token-hash index"| subscribers
   newsletterLambda -->|"SendEmail from verified identity"| ses
@@ -70,7 +68,7 @@ Solid lines show implemented components and flows; dashed lines show the propose
 | Orders table → DynamoDB Stream → receipt Lambda | New order record image, including book title, price, buyer and seller IDs, and order metadata | Stream is configured with `NEW_IMAGE`; stream delivery is at least once; deterministic object key makes retries overwrite the current receipt, while S3 versioning can retain duplicate versions |
 | Receipt Lambda event source → SQS dead-letter queue | Failure record for a stream batch that exhausted retries: shard and sequence-number range, error details, and function metadata; not the order image itself | Event source mapping retries a failing batch up to 3 times and bisects it to isolate poison records; queue uses SQS-managed encryption, denies non-TLS access, and retains messages for 14 days; only the receipt function role can send to it |
 | Receipt Lambda → S3 bucket | Minimal JSON order receipt under the `invoices/` prefix; excludes buyer/seller IDs | Worker role can only `PutObject` under that prefix; S3 blocks public access, enforces TLS, encrypts objects at rest, and versions objects |
-| Internet → AWS WAF → newsletter REST API → newsletter Lambda | Email address, consent flag, opt-in tokens; no Cognito token | Separate API from the Cognito-protected marketplace API, so no marketplace route is public; WAF blocks more than 100 requests per 5 minutes per IP and bodies over 1 KB, and applies AWS IP-reputation and common rule sets; stage throttling (burst 10, rate 5/s); 1 KB body limit also checked in the handler before parsing; CORS allows only the storefront origin; route-policy tests; server-side email and token validation; same response whether or not an address is subscribed; unsubscribe answers the same for any token |
+| Internet → newsletter REST API → newsletter Lambda | Email address, consent flag, opt-in tokens; no Cognito token | Separate API from the Cognito-protected marketplace API, so no marketplace route is public; no WAF (fixed monthly cost; out of scope for this test project); stage throttling (burst 10, rate 5/s); 1 KB body limit checked in the handler before parsing; CORS allows only the storefront origin; route-policy tests; server-side email and token validation; same response whether or not an address is subscribed; unsubscribe answers the same for any token |
 | Newsletter Lambda → NewsletterSubscribers table | Normalized email, SHA-256 token hash, status, consent and send timestamps | Function role limited to Get/Put/UpdateItem on the table and Query on the token-hash index; encryption at rest; TTL removes unconfirmed sign-ups after 48 hours; raw tokens never stored |
 | Newsletter Lambda → Amazon SES → subscriber mailbox | Recipient email address and a message containing confirm and unsubscribe links with the raw token | `ses:SendEmail` limited to the sender identity; 10-minute cooldown per address before re-sending; links carry an unguessable 256-bit token; anyone who can read the mailbox can confirm or unsubscribe |
 | BookNook backend → Stripe (proposed) | Checkout Session request with server-selected amount, currency, and opaque order reference; signed webhook events back to BookNook | Stripe test mode; keep API and webhook secrets server-side; verify webhook signatures; treat browser redirects as untrusted |
@@ -86,7 +84,7 @@ Sensitive or important data: member identifiers and email addresses, listing des
 4. **Buy:** authenticated `POST /books/{bookId}/checkout` atomically changes a listed book to sold and creates an order. DynamoDB conditions prevent buying one's own book or placing multiple successful orders for the same listing.
 5. **Account views:** `GET /me/listings` and `GET /me/orders` use the authenticated member ID as the index partition key.
 6. **Order receipt:** an order INSERT in the Orders table emits a DynamoDB Stream record; the receipt Lambda transforms the new image to a minimal JSON receipt and writes it to `invoices/{orderId}.json` in S3. Stream delivery may be repeated; deterministic keys overwrite the current object, but S3 versioning can retain duplicate object versions. There is no user-facing retrieval route.
-7. **Newsletter sign-up (double opt-in):** the browser sends `POST /newsletter/subscriptions` to the separate newsletter API, through AWS WAF, with an email address and `consent: true` and no sign-in. The newsletter Lambda stores a `PENDING` record holding a hash of a random token and emails the raw token in confirm and unsubscribe links through SES. Opening the confirm link loads the storefront, which removes the token from the address bar and sends it to `POST /newsletter/confirm`; the record becomes `CONFIRMED`. The unsubscribe link sends the same token to `POST /newsletter/unsubscribe`. Sending the newsletter itself is not implemented.
+7. **Newsletter sign-up (double opt-in):** the browser sends `POST /newsletter/subscriptions` to the separate newsletter API with an email address and `consent: true` and no sign-in. The newsletter Lambda stores a `PENDING` record holding a hash of a random token and emails the raw token in confirm and unsubscribe links through SES. Opening the confirm link loads the storefront, which removes the token from the address bar and sends it to `POST /newsletter/confirm`; the record becomes `CONFIRMED`. The unsubscribe link sends the same token to `POST /newsletter/unsubscribe`. Sending the newsletter itself is not implemented.
 8. **Proposed payment test flow:** the authenticated backend would validate the listing and derive the amount from its stored price, create a Stripe test-mode Checkout Session, and return only the hosted Checkout URL to the browser. Stripe would send a signed event to a dedicated webhook route; the backend would verify the signature and process the event idempotently before marking the order paid. A success redirect alone must never mark an order paid. This flow is not implemented.
 
 ## Assets and abuse cases to explore
@@ -111,5 +109,5 @@ Sensitive or important data: member identifiers and email addresses, listing des
 - A future webhook endpoint must be exempted from the API's default Cognito JWT authorizer and instead authenticate events using Stripe signature verification. Do not disable authorization on existing member routes.
 - The browser's demo mode uses local storage and simulated sign-in. It is for UI exploration only and is not an authentication or persistence control.
 - The browser assets are served locally in this sample; production hosting, custom domain, TLS configuration, and content security policy need a deliberate deployment design.
-- Rate limiting and WAF are configured only on the public newsletter API. Moderation, audit logging, alarms, and operational response procedures are not configured.
-- The newsletter feature only collects and confirms subscribers. There is no newsletter sending job, bounce or complaint handling, or CAPTCHA; confirmed subscribers are not linked to member accounts.
+- Rate limiting is configured only on the public newsletter API. No AWS WAF is used anywhere, to keep the test project free of fixed monthly costs. Moderation, audit logging, alarms, and operational response procedures are not configured.
+- The newsletter feature only collects and confirms subscribers. There is no newsletter sending job, bounce or complaint handling, WAF, or CAPTCHA; confirmed subscribers are not linked to member accounts.

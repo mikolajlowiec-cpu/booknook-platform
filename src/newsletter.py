@@ -2,8 +2,8 @@
 
 These routes are public, so they live on their own REST API
 (NewsletterApi in template.yaml), separate from the Cognito-protected
-marketplace HTTP API. AWS WAF and API Gateway throttling sit in front of
-them. The handler also:
+marketplace HTTP API. API Gateway throttling sits in front of them. The
+handler also:
 
 - validates and normalizes the email address,
 - always answers subscribe requests with the same generic response, so the

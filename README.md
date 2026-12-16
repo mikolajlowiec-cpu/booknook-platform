@@ -8,7 +8,7 @@ BookNook is a cozy book marketplace prototype: readers can browse books, list a 
 - Local demo mode that works without AWS; it keeps demo listings and orders in browser local storage.
 - AWS serverless API built with AWS SAM: API Gateway HTTP API, Cognito User Pool, Lambda, two DynamoDB tables, a private S3 bucket provisioned for invoices, and an SQS dead-letter queue for failed receipt processing.
 - Member-scoped seller listings and orders, validated listing input, and atomic checkout to stop duplicate sales.
-- Newsletter sign-up with double opt-in: a separate public REST API behind AWS WAF, a dedicated Lambda, a DynamoDB subscribers table, and confirmation emails sent through Amazon SES. The marketplace API stays fully behind Cognito.
+- Newsletter sign-up with double opt-in: a separate public REST API, a dedicated Lambda, a DynamoDB subscribers table, and confirmation emails sent through Amazon SES. The marketplace API stays fully behind Cognito.
 - [Architecture and threat-modeling notes](docs/architecture.md).
 
 The checkout is a prototype: it records a demo order but does not process real payments, arrange delivery, or issue tax/payment invoices. In AWS mode, a DynamoDB Stream invokes a separate Lambda to write a minimal JSON order receipt to the private S3 bucket. The receipt is not a tax invoice, and no receipt retrieval route is provided. Do not enter real payment or sensitive personal information.
@@ -24,6 +24,8 @@ python3 -m http.server 5500 --directory web
 Open [http://localhost:5500](http://localhost:5500). Leave `web/config.js` as-is to use demo mode. Demo sign-in accepts any email and password; it is deliberately not real authentication. Demo state is stored in this browser's local storage.
 
 ## Deploy the AWS API
+
+Cost: running the site locally in demo mode costs nothing, and so does keeping this code in the repository. Only `sam deploy` creates AWS resources. The stack avoids resources with a fixed monthly fee (no WAF, NAT gateway or customer-managed KMS key), and its services charge per request or per GB stored, which for a test site should stay at or near zero. DynamoDB point-in-time recovery and S3 versioning bill by stored GB. Run `sam delete` when you're done testing.
 
 Prerequisites: AWS SAM CLI, AWS CLI credentials for a development account, and a configured AWS region.
 
@@ -45,7 +47,7 @@ window.BOOKNOOK_CONFIG = {
 };
 ```
 
-Start the local web server on port `5500` after deployment. The API uses Cognito email sign-up with verification; create an account in the storefront, verify the email code, and sign in. The Cognito app client is public and has no client secret. All marketplace routes require a valid Cognito JWT. The three newsletter routes are on a separate public API behind AWS WAF.
+Start the local web server on port `5500` after deployment. The API uses Cognito email sign-up with verification; create an account in the storefront, verify the email code, and sign in. The Cognito app client is public and has no client secret. All marketplace routes require a valid Cognito JWT. The three newsletter routes are on a separate public API.
 
 ## API routes
 
@@ -62,7 +64,7 @@ Start the local web server on port `5500` after deployment. The API uses Cognito
 
 The API identifies the seller and buyer from the validated JWT subject, never from a caller-supplied member ID. Checkout updates the listing and inserts the order in one DynamoDB transaction.
 
-The newsletter routes need no sign-in, so they are on their own API Gateway REST API (`NewsletterApi`), not on the Cognito-protected marketplace HTTP API. AWS WAF can only be attached to REST APIs, not HTTP APIs. The newsletter API's web ACL blocks more than 100 requests per 5 minutes from one IP address and bodies over 1 KB, and applies the AWS IP-reputation and common rule sets. API Gateway throttles the stage to a burst of 10 and 5 requests per second. The handler also gives the same answer to a subscribe request whether or not the address is already on the list, store only a SHA-256 hash of the opt-in token, expire unconfirmed sign-ups after 48 hours with a DynamoDB TTL, wait 10 minutes before re-sending a confirmation to the same address, and reject request bodies over 1 KB before parsing them. `tests/test_route_policy.py` checks that the marketplace API has no public routes, that the newsletter routes exist only on the newsletter API, that the WAF and throttling stay in place, and that path variants (trailing slash, case, encoding) are not routed or let through without authentication. In demo mode, the sign-up is kept in browser local storage and no email is sent.
+The newsletter routes need no sign-in, so they are on their own API Gateway REST API (`NewsletterApi`), not on the Cognito-protected marketplace HTTP API. No AWS WAF is attached, because this is a test project and a web ACL has a fixed monthly cost. API Gateway throttles the stage to a burst of 10 and 5 requests per second. The handler also gives the same answer to a subscribe request whether or not the address is already on the list, store only a SHA-256 hash of the opt-in token, expire unconfirmed sign-ups after 48 hours with a DynamoDB TTL, wait 10 minutes before re-sending a confirmation to the same address, and reject request bodies over 1 KB before parsing them. `tests/test_route_policy.py` checks that the marketplace API has no public routes, that the newsletter routes exist only on the newsletter API, that throttling stays in place, and that path variants (trailing slash, case, encoding) are not routed or let through without authentication. In demo mode, the sign-up is kept in browser local storage and no email is sent.
 
 ## Run tests
 

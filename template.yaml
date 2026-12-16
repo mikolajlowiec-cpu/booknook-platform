@@ -2,6 +2,16 @@ AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: BookNook serverless book marketplace prototype.
 
+Parameters:
+  NewsletterSenderEmail:
+    Type: String
+    Description: Address the newsletter confirmation emails are sent from. SES must verify it before mail is delivered.
+    Default: newsletter@example.com
+  NewsletterSiteUrl:
+    Type: String
+    Description: Storefront URL used to build confirmation and unsubscribe links.
+    Default: http://localhost:5500
+
 Globals:
   Function:
     Runtime: python3.12
@@ -34,6 +44,17 @@ Resources:
               Audience:
                 - !Ref BookNookWebClient
         DefaultAuthorizer: CognitoAuthorizer
+      # The newsletter routes are public, so they get tight per-route throttling.
+      RouteSettings:
+        "POST /newsletter/subscriptions":
+          ThrottlingBurstLimit: 10
+          ThrottlingRateLimit: 5
+        "POST /newsletter/confirm":
+          ThrottlingBurstLimit: 10
+          ThrottlingRateLimit: 5
+        "POST /newsletter/unsubscribe":
+          ThrottlingBurstLimit: 10
+          ThrottlingRateLimit: 5
 
   BookNookUserPool:
     Type: AWS::Cognito::UserPool
@@ -125,6 +146,38 @@ Resources:
             ProjectionType: ALL
       PointInTimeRecoverySpecification:
         PointInTimeRecoveryEnabled: true
+
+  NewsletterSubscribersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: email
+          AttributeType: S
+        - AttributeName: tokenHash
+          AttributeType: S
+      KeySchema:
+        - AttributeName: email
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: TokenHashIndex
+          KeySchema:
+            - AttributeName: tokenHash
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  NewsletterSenderIdentity:
+    Type: AWS::SES::EmailIdentity
+    Properties:
+      EmailIdentity: !Ref NewsletterSenderEmail
 
   InvoicesBucket:
     Type: AWS::S3::Bucket
@@ -276,6 +329,58 @@ Resources:
                 Type: SQS
                 Destination: !GetAtt ReceiptFailuresQueue.Arn
 
+  NewsletterFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: newsletter.handler
+      Environment:
+        Variables:
+          NEWSLETTER_TABLE: !Ref NewsletterSubscribersTable
+          NEWSLETTER_SENDER: !Ref NewsletterSenderEmail
+          NEWSLETTER_SITE_URL: !Ref NewsletterSiteUrl
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+              Resource: !GetAtt NewsletterSubscribersTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+              Resource: !Sub "${NewsletterSubscribersTable.Arn}/index/TokenHashIndex"
+            - Effect: Allow
+              Action:
+                - ses:SendEmail
+              Resource: !Sub "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${NewsletterSenderEmail}"
+      Events:
+        Subscribe:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BookNookApi
+            Path: /newsletter/subscriptions
+            Method: POST
+            Auth:
+              Authorizer: NONE
+        Confirm:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BookNookApi
+            Path: /newsletter/confirm
+            Method: POST
+            Auth:
+              Authorizer: NONE
+        Unsubscribe:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BookNookApi
+            Path: /newsletter/unsubscribe
+            Method: POST
+            Auth:
+              Authorizer: NONE
+
 Outputs:
   ApiUrl:
     Description: Base URL for the authenticated marketplace API.
@@ -292,3 +397,6 @@ Outputs:
   ReceiptFailuresQueueUrl:
     Description: SQS dead-letter queue for order receipt stream batches that exhaust retries.
     Value: !Ref ReceiptFailuresQueue
+  NewsletterSubscribersTableName:
+    Description: DynamoDB table holding newsletter subscribers and their opt-in state.
+    Value: !Ref NewsletterSubscribersTable

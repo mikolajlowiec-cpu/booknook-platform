@@ -8,6 +8,7 @@ BookNook is a cozy book marketplace prototype: readers can browse books, list a 
 - Local demo mode that works without AWS; it keeps demo listings and orders in browser local storage.
 - AWS serverless API built with AWS SAM: API Gateway HTTP API, Cognito User Pool, Lambda, two DynamoDB tables, a private S3 bucket provisioned for invoices, and an SQS dead-letter queue for failed receipt processing.
 - Member-scoped seller listings and orders, validated listing input, and atomic checkout to stop duplicate sales.
+- Newsletter sign-up with double opt-in: public (no sign-in) API routes, a dedicated Lambda, a DynamoDB subscribers table, and confirmation emails sent through Amazon SES.
 - [Architecture and threat-modeling notes](docs/architecture.md).
 
 The checkout is a prototype: it records a demo order but does not process real payments, arrange delivery, or issue tax/payment invoices. In AWS mode, a DynamoDB Stream invokes a separate Lambda to write a minimal JSON order receipt to the private S3 bucket. The receipt is not a tax invoice, and no receipt retrieval route is provided. Do not enter real payment or sensitive personal information.
@@ -31,7 +32,9 @@ sam build
 sam deploy --guided
 ```
 
-The deployment outputs `ApiUrl`, `UserPoolId`, `UserPoolClientId`, `InvoicesBucketName`, and `ReceiptFailuresQueueUrl`. Set the API and Cognito values in `web/config.js`:
+`sam deploy --guided` asks for two newsletter parameters: `NewsletterSenderEmail`, the address confirmation emails come from, and `NewsletterSiteUrl`, the storefront URL used in confirmation and unsubscribe links (default `http://localhost:5500`). The stack creates an SES identity for the sender; click the verification link AWS sends to it. While the SES account is in the sandbox, recipients must be verified too.
+
+The deployment outputs `ApiUrl`, `UserPoolId`, `UserPoolClientId`, `InvoicesBucketName`, `ReceiptFailuresQueueUrl`, and `NewsletterSubscribersTableName`. Set the API and Cognito values in `web/config.js`:
 
 ```js
 window.BOOKNOOK_CONFIG = {
@@ -41,7 +44,7 @@ window.BOOKNOOK_CONFIG = {
 };
 ```
 
-Start the local web server on port `5500` after deployment. The API uses Cognito email sign-up with verification; create an account in the storefront, verify the email code, and sign in. The Cognito app client is public and has no client secret. All API routes require a valid Cognito JWT.
+Start the local web server on port `5500` after deployment. The API uses Cognito email sign-up with verification; create an account in the storefront, verify the email code, and sign in. The Cognito app client is public and has no client secret. All marketplace routes require a valid Cognito JWT; the three newsletter routes are public and throttled.
 
 ## API routes
 
@@ -52,8 +55,13 @@ Start the local web server on port `5500` after deployment. The API uses Cognito
 | `GET` | `/me/listings` | View the signed-in member's listings |
 | `POST` | `/books/{bookId}/checkout` | Place a demo order for one available book |
 | `GET` | `/me/orders` | View the signed-in member's orders |
+| `POST` | `/newsletter/subscriptions` | Public: request a newsletter subscription; emails a confirmation link |
+| `POST` | `/newsletter/confirm` | Public: confirm a subscription with the emailed token |
+| `POST` | `/newsletter/unsubscribe` | Public: unsubscribe with the emailed token |
 
 The API identifies the seller and buyer from the validated JWT subject, never from a caller-supplied member ID. Checkout updates the listing and inserts the order in one DynamoDB transaction.
+
+The newsletter routes have no authorizer, so they are reachable by anyone. They always give the same answer to a subscribe request whether or not the address is already on the list, store only a SHA-256 hash of the opt-in token, expire unconfirmed sign-ups after 48 hours with a DynamoDB TTL, wait 10 minutes before re-sending a confirmation to the same address, and are throttled per route in API Gateway. In demo mode, the sign-up is kept in browser local storage and no email is sent.
 
 ## Run tests
 

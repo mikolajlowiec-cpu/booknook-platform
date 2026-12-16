@@ -82,6 +82,23 @@
         <div><div class="eyebrow">MAKE ROOM FOR A NEW STORY</div><h2>Someone’s looking<br />for that book.</h2><p>Give your old favorites a new home on BookNook.</p></div>
         <button class="button button-dark" id="banner-sell-button" type="button">Sell a book <span aria-hidden="true">→</span></button>
       </section>
+
+      <section class="newsletter" id="newsletter" aria-labelledby="newsletter-title">
+        <div>
+          <div class="eyebrow">THE NOOK NOTES</div>
+          <h2 id="newsletter-title">New arrivals,<br />once a month.</h2>
+          <p>A short letter with fresh listings and reading picks. No spam, unsubscribe any time.</p>
+        </div>
+        <form class="newsletter-form" id="newsletter-form" novalidate>
+          <div class="newsletter-input">
+            <label class="visually-hidden" for="newsletter-email">Email address</label>
+            <input id="newsletter-email" name="email" type="email" autocomplete="email" placeholder="you@example.com" maxlength="254" required />
+            <button class="button button-dark" type="submit">Sign me up</button>
+          </div>
+          <label class="newsletter-consent"><input name="consent" type="checkbox" required /> I agree to receive the BookNook newsletter by email.</label>
+          <div class="form-message" id="newsletter-message" role="status"></div>
+        </form>
+      </section>
     </main>
 
     <footer class="footer">

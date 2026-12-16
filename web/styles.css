@@ -124,3 +124,12 @@ h1 em{font-weight:500;color:#788676}
 .demo-tag{font-size:9px;color:#8b715a;background:#eee7dc;border-radius:3px;padding:5px 7px;margin-left:10px}
 @media(max-width:900px){.topbar{padding:0 4%;gap:16px}.top-actions{gap:12px}.hero{margin:0 4%;grid-template-columns:1fr 1fr}.hero-art{height:310px;margin-left:10px}.book-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.marketplace{padding-left:4%;padding-right:4%}.community-strip{margin:0 4%}.sell-banner{margin-left:4%;margin-right:4%}}
 @media(max-width:650px){.topbar{height:66px;padding:0 18px;gap:10px}.brand{font-size:16px;gap:7px}.brand-mark{width:30px;height:30px;font-size:20px}.search{order:3;position:absolute;top:76px;left:18px;width:calc(100% - 36px)}.topbar{margin-bottom:54px}.top-actions{gap:10px}.nav-link{font-size:10px}.button-small{font-size:10px;padding:9px 11px}.hero{display:flex;flex-direction:column;align-items:stretch;margin:0 18px}.hero-copy{padding:34px 0 22px}.hero-art{margin:0 0 22px;height:270px}.community-strip{margin:0 18px;gap:8px;overflow:auto;justify-content:flex-start;white-space:nowrap}.community-strip span{font-size:9px}.marketplace{padding:50px 18px}.section-heading h2{font-size:29px}.book-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.cover-wrap{height:205px}.book-cover{width:112px;height:158px}.cover-title{font-size:15px}.sell-banner{margin:0 18px 50px;padding:28px 20px;flex-wrap:wrap}.sell-illustration{width:90px;height:90px}.sell-banner h2{font-size:25px}.sell-banner .button{margin-left:auto}.footer{padding:20px 18px;gap:10px;flex-wrap:wrap}.footer>span:last-child{display:none}.modal{padding:30px 22px}.field-row{grid-template-columns:1fr}.hero-copy>p{max-width:310px}}
+
+.newsletter{margin:0 6.2% 76px;padding:35px 7%;border:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:30px;flex-wrap:wrap}
+.newsletter h2{font:600 31px/1.2 var(--serif);letter-spacing:-.7px;margin:10px 0}
+.newsletter p{font-size:11px;color:var(--muted);margin:0}
+.newsletter-form{display:grid;gap:10px;min-width:min(100%,360px)}
+.newsletter-input{display:flex;gap:8px}
+.newsletter-input input{flex:1;min-width:0;padding:11px 14px;border:1px solid var(--line);background:#fff;font:inherit;font-size:12px}
+.newsletter-consent{display:flex;gap:8px;align-items:center;font-size:10px;color:var(--muted)}
+.visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}

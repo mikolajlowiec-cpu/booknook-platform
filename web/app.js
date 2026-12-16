@@ -13,6 +13,7 @@
     { bookId: "demo-8", title: "The Left Hand of Darkness", author: "Ursula K. Le Guin", condition: "Good", category: "Sci-fi", priceCents: 990, sellerId: "reader-8", status: "LISTED", createdAt: "2025-03-01", description: "A well-loved edition of a timeless story." },
   ];
   const demoKey = "booknook-demo-state-v1";
+  const demoNewsletterKey = "booknook-demo-newsletter-v1";
   const sessionKey = "booknook-session";
   const state = {
     books: [],
@@ -64,9 +65,10 @@
   }
 
   async function request(path, options = {}) {
-    const token = state.member?.idToken;
+    const token = options.public ? null : state.member?.idToken;
+    const { public: _public, ...fetchOptions } = options;
     const response = await fetch(`${apiUrl}${path}`, {
-      ...options,
+      ...fetchOptions,
       headers: {
         "content-type": "application/json",
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -428,6 +430,66 @@
     `);
   }
 
+  // Newsletter sign-up. In AWS mode these calls go to the public (no sign-in)
+  // newsletter routes, and the API emails a double opt-in link.
+  async function submitNewsletter(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const email = String(data.get("email") || "").trim();
+    const message = document.querySelector("#newsletter-message");
+    if (!form.querySelector("#newsletter-email").checkValidity() || !email) {
+      message.textContent = "Enter a valid email address.";
+      return;
+    }
+    if (!data.get("consent")) {
+      message.textContent = "Tick the box to agree to receive the newsletter.";
+      return;
+    }
+    const submit = form.querySelector('[type="submit"]');
+    submit.disabled = true;
+    try {
+      if (demoMode) {
+        const saved = JSON.parse(localStorage.getItem(demoNewsletterKey) || "[]");
+        if (!saved.includes(email.toLowerCase())) saved.push(email.toLowerCase());
+        localStorage.setItem(demoNewsletterKey, JSON.stringify(saved));
+        message.textContent = "Demo mode: you’re on the list in this browser. No email was sent.";
+      } else {
+        const result = await request("/newsletter/subscriptions", {
+          method: "POST",
+          public: true,
+          body: JSON.stringify({ email, consent: true }),
+        });
+        message.textContent = `${result.message} Check your inbox to confirm.`;
+      }
+      form.reset();
+    } catch (error) {
+      message.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  }
+
+  async function handleNewsletterLink() {
+    const params = new URLSearchParams(window.location.search);
+    const action = params.get("newsletter");
+    const token = params.get("token");
+    if (!["confirm", "unsubscribe"].includes(action) || !token) return;
+    // Drop the token from the address bar so it doesn't linger in history.
+    window.history.replaceState(null, "", window.location.pathname + window.location.hash);
+    if (demoMode) {
+      showToast("Newsletter links only work when the AWS API is configured.");
+      return;
+    }
+    try {
+      await request(`/newsletter/${action}`, { method: "POST", public: true, body: JSON.stringify({ token }) });
+      showToast(action === "confirm" ? "You’re subscribed. See you in your inbox!" : "You’ve been unsubscribed.");
+    } catch (error) {
+      showToast(error.message);
+    }
+  }
+
+  document.querySelector("#newsletter-form").addEventListener("submit", submitNewsletter);
   elements.grid.addEventListener("click", (event) => {
     const button = event.target.closest("[data-action]");
     if (!button) return;
@@ -507,4 +569,5 @@
     showToast("Add your Cognito settings to web/config.js to connect the AWS API.");
   }
   loadBooks();
+  handleNewsletterLink();
 })();
